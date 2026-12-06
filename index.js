@@ -1,23 +1,17 @@
-const Koa = require('koa');
+const { start } = require('./core/index');
+const frontendBuild = require('./app/webpack');
 
-const app = new Koa();
-const port = Number(process.env.PORT) || 8080;
-const host = process.env.HOST || '0.0.0.0';
-
-app.use(async (ctx) => {
-  ctx.body = 'ok';
-});
-
-try {
-  const server = app.listen(port, host, () => {
-    console.log(`Koa server started at http://${host}:${port}`);
-  });
-
-  server.on('error', (err) => {
-    console.error('Failed to start Koa server:', err.message);
-    process.exit(1);
-  });
-} catch (err) {
-  console.error('Failed to start Koa server:', err.message);
-  process.exit(1);
+function serverStart(options = {}) {
+  start(options);
 }
+
+module.exports = {
+  Controller: {
+    Base: require('./app/controllers/base'),
+  },
+  Service: {
+    Base: require('./app/services/base'),
+  },
+  serverStart,
+  frontendBuild,
+};
