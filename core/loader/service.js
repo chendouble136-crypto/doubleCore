@@ -1,17 +1,21 @@
-const fs = require('fs');
-const path = require('path');
+const fs = require("fs");
+const path = require("path");
 
 function toCamelCase(name) {
-  if (name.indexOf('-') === -1) {
+  if (name.indexOf("-") === -1) {
     return name;
   }
 
-  return name.split('-').filter((part) => part.length > 0).map((part, index) => {
-    if (index === 0) {
-      return part;
-    }
-    return part.charAt(0).toUpperCase() + part.slice(1);
-  }).join('');
+  return name
+    .split("-")
+    .filter((part) => part.length > 0)
+    .map((part, index) => {
+      if (index === 0) {
+        return part;
+      }
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join("");
 }
 
 function collectServiceFiles(dir, files, nested) {
@@ -23,20 +27,20 @@ function collectServiceFiles(dir, files, nested) {
       }
       return;
     }
-    if (path.extname(file) === '.js') {
+    if (path.extname(file) === ".js") {
       files.push(filePath);
     }
   });
 }
 
 function createService(exported, app) {
-  if (typeof exported !== 'function') {
+  if (typeof exported !== "function") {
     return null;
   }
 
   if (!exported.prototype) {
     const Service = exported(app);
-    if (typeof Service === 'function') {
+    if (typeof Service === "function") {
       return new Service(app);
     }
     return Service;
@@ -52,7 +56,7 @@ function assignService(services, segments, service) {
       current[segment] = service;
       return;
     }
-    if (!current[segment] || typeof current[segment] !== 'object') {
+    if (!current[segment] || typeof current[segment] !== "object") {
       current[segment] = {};
     }
     current = current[segment];
@@ -67,7 +71,9 @@ function mountServices(app, services, serviceDir, nested) {
   const files = [];
   collectServiceFiles(serviceDir, files, nested);
   files.forEach((filePath) => {
-    const relativeName = path.relative(serviceDir, filePath).replace(/\.js$/, '');
+    const relativeName = path
+      .relative(serviceDir, filePath)
+      .replace(/\.js$/, "");
     const segments = relativeName.split(path.sep);
     const fileName = toCamelCase(segments.pop());
     const service = createService(require(filePath), app);
@@ -80,10 +86,10 @@ function mountServices(app, services, serviceDir, nested) {
 
 function loadService(app) {
   const services = {};
-  const frameworkServiceDir = path.join(__dirname, '../../app/services');
-  const businessServiceDir = path.join(app.businessDir, 'services');
+  const frameworkServiceDir = path.join(__dirname, "../../app/services");
+  const businessServiceDir = path.join(app.businessDir, "services");
 
-  mountServices(app, services, frameworkServiceDir, false);
+  mountServices(app, services, frameworkServiceDir, true);
   if (path.resolve(frameworkServiceDir) !== path.resolve(businessServiceDir)) {
     mountServices(app, services, businessServiceDir, true);
   }

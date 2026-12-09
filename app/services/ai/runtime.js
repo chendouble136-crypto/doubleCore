@@ -1,0 +1,307 @@
+const { STEP_TYPE } = require("./trace");
+const MAX_TURNS = 5; // 设置最大轮数，防止无限循环
+
+module.exports = (app) => {
+  // interface RunResult {
+  //   runId: string;
+  //   output: string;
+  //   steps: Step[];
+  //   threadId: string;
+  // }
+
+  // type StepType =
+  // | 'plan'
+  // | 'skill'
+  // | 'tool'
+  // | 'observe'
+  // | 'final'
+  // | 'guardrail'
+  // | 'delegation';
+  class RuntimeService {
+    async run({ input, agentName, threadId }) {
+      // 确保会话ID
+      threadId = app.services.ai.thread.ensureThreadId(threadId);
+      // interface Step {
+      //   type: StepType;
+      //   iteration: number;
+      //   agent?: string;
+      //   childRunId?: string;
+      //   steps?: Step[];
+      //   [key: string]: unknown;
+      // }
+      const runId = app.services.ai.trace.createRun({
+        input,
+        agentName,
+        threadId,
+      });
+      const steps = []; // 记录每一步的执行结果
+      const userContent =
+        typeof input === "string" ? input : JSON.stringify(input ?? {});
+      const { safe, reason } = app.services.ai.guardrail.check(userContent);
+      if (!safe) {
+        return this.buildBlockResult({
+          runId,
+          steps,
+          reason,
+          threadId,
+        });
+      }
+      const checkpoint = app.services.ai.checkpoint.load(threadId);
+      const { prompt, tools } = this.buildContext({
+        input,
+        agentName,
+        checkpoint,
+      });
+      try {
+        const result = await this.runGraph({
+          prompt,
+          tools,
+          steps,
+          runId,
+          agentName,
+        });
+        app.services.ai.trace.finalizeRun(runId, result);
+        await this.persistTurn({ threadId, checkpoint, input, output: result });
+        return { output: result, steps, runId, threadId };
+      } catch (error) {
+        console.error("RuntimeService run error:", error);
+        throw error;
+      }
+    }
+
+    async runGraph(context) {
+      const { prompt, tools, steps, runId, configModelName, agentName } =
+        context;
+      //大模型配置
+      const modelConfig =
+        app.config.ai.llm[configModelName || app.config.ai.llm.default];
+
+      const { apiKey, apiUrl, model } = modelConfig;
+
+      //runtime agent loop配置
+      const { maxIterations = MAX_TURNS } = app.config.ai.runtime;
+
+      //传给LLM的Tools
+      const toolsLLM =
+        tools?.map(({ execute, source, ...rest }) => ({ ...rest })) || [];
+
+      //LLM请求体
+      let bodyJson = {
+        model,
+        input: prompt,
+        tools: toolsLLM,
+      };
+      const executeMap = new Map();
+      tools.forEach((tool) => {
+        executeMap.set(tool.name, tool);
+      });
+      let isDone = false;
+      try {
+        for (let turn = 0; turn < maxIterations; turn++) {
+          // agent loop: plan，调用模型生成本轮计划（直接回复或工具调用）
+          const response = await app.services.ai.llm.chat({
+            apiUrl,
+            apiKey,
+            bodyJson,
+          });
+          const data = await response.json();
+          // 5. 获取LLM返回的工具调用列表
+          const toolCalls =
+            data.output?.filter((item) => item.type === "function_call") || [];
+
+          const hasToolCalls = toolCalls?.length > 0;
+
+          const output =
+            data.output?.find((item) => item.type === "message")?.content?.[0]
+              ?.text ?? "";
+
+          // 6. 如果没有工具调用，则直接返回最终答案，并记录final step
+          if (!hasToolCalls) {
+            isDone = true;
+            this.recordStep(steps, runId, {
+              type: STEP_TYPE.FINAL,
+              iteration: turn,
+              output,
+            });
+            return output;
+          }
+
+          // agent loop: executor，执行计划中的工具调用
+          // 6. 有工具调用：逐一执行，并构建回传的输入
+          const toolResults = [];
+          for (const call of toolCalls) {
+            const toolName = call.name;
+            const actionType = this.resolveActionType(toolName, agentName);
+            const isTool = actionType === STEP_TYPE.TOOL;
+            const args = JSON.parse(call.arguments || "{}");
+            let result,
+              error = null;
+            // 7. 有工具调用：记录plan step
+            this.recordStep(steps, runId, {
+              type: STEP_TYPE.PLAN,
+              iteration: turn,
+              action: {
+                type: STEP_TYPE[actionType.toUpperCase()],
+                name: toolName,
+                args,
+              },
+            });
+            try {
+              result = await executeMap.get(toolName)?.execute?.(args);
+            } catch (e) {
+              error = e.message;
+            }
+
+            this.recordStep(steps, runId, {
+              type: STEP_TYPE[actionType.toUpperCase()],
+              iteration: turn,
+              name: toolName,
+              args: args,
+              result,
+              ...(isTool && executeMap.get(toolName)?.source
+                ? { source: executeMap.get(toolName)?.source }
+                : {}),
+              error,
+            });
+
+            this.recordStep(steps, runId, {
+              type: STEP_TYPE.OBSERVE,
+              iteration: turn,
+              observation: JSON.stringify(
+                error ? { ok: false, error } : { ok: true, result },
+              ),
+            });
+
+            // 构建 function_call_output 项
+            toolResults.push({
+              type: "function_call_output",
+              call_id: call.call_id, // 关键：必须回传同一个 call_id
+              output: JSON.stringify(result),
+            });
+          }
+          // agent loop: observe，观察工具结果并作为下一轮 plan 的输入
+          // 7. 将工具执行结果作为下一轮的新输入
+          // 官方推荐方式：使用 previous_response_id 延续对话，并传入 toolResults
+          bodyJson = {
+            ...bodyJson,
+            input: toolResults, // 本轮的工具执行结果
+            previous_response_id: data.id, // 延续上一轮对话
+          };
+        }
+        if (!isDone) {
+          this.recordStep(steps, runId, {
+            type: STEP_TYPE.FINAL,
+            iteration: maxIterations - 1,
+            output: "Reached maximum iterations without a final answer.",
+          });
+          isDone = true;
+        }
+      } catch (error) {
+        console.error("RuntimeService runGraph error:", error);
+        throw error;
+      }
+    }
+
+    resolveActionType(name, agentName) {
+      const agent = app.services.ai.agent.get(agentName);
+      if (agent?.skills.includes(name)) {
+        return "skill";
+      }
+      if (agent?.tools.includes(name)) {
+        return "tool";
+      }
+      return null;
+    }
+
+    buildContext({ input, agentName, checkpoint }) {
+      const agent = app.services.ai.agent.get(agentName);
+      const skills =
+        agent?.skills
+          ?.map((name) => app.skills[name])
+          ?.map(this.toLLMTool)
+          ?.filter(Boolean) || [];
+      const tools =
+        agent?.tools
+          ?.map((name) => app.tools[name])
+          ?.map(this.toLLMTool)
+          ?.filter(Boolean) || [];
+      const userInput =
+        typeof input === "string" ? input : JSON.stringify(input);
+      const historyMessages = app.services.ai.thread.truncateCheckpoint(
+        checkpoint?.messages || [],
+      );
+      const prompt = [
+        { role: "system", content: agent.prompt },
+        ...historyMessages,
+        { role: "user", content: userInput },
+      ];
+      return { prompt, tools: tools.concat(skills) };
+    }
+
+    toLLMTool(definition) {
+      const inputSchema = definition && definition.inputSchema;
+      const parameters =
+        inputSchema &&
+        typeof inputSchema === "object" &&
+        !Array.isArray(inputSchema)
+          ? { type: "object", ...inputSchema }
+          : { type: "object", properties: {} };
+
+      return {
+        type: "function",
+        name: definition.name,
+        description: definition.description,
+        parameters,
+        execute: definition.execute,
+        source: definition.source,
+      };
+    }
+
+    buildBlockResult({ steps, runId, reason, threadId }) {
+      this.recordStep(steps, runId, {
+        type: STEP_TYPE.GUARDRAIL,
+        iteration: 0,
+        reason,
+      });
+      const output = reason ?? "Request blocked by guardrail.";
+      app.services.ai.trace.finalizeRun(runId, output);
+      return {
+        runId,
+        output,
+        steps,
+        threadId,
+      };
+    }
+
+    async persistTurn({ threadId, checkpoint, input, output }) {
+      const baseCheckpoint = checkpoint ?? {
+        threadId,
+        messages: [],
+      };
+      const updatedCheckpoint = app.services.ai.thread.appendTurn(
+        baseCheckpoint,
+        input,
+        output,
+      );
+      return await app.services.ai.checkpoint.save({
+        ...updatedCheckpoint,
+        messages: app.services.ai.thread.truncateCheckpoint(
+          updatedCheckpoint.messages,
+        ),
+      });
+    }
+
+    recordStep(steps, runId, step) {
+      const now = Date.now();
+      const convertedStep = {
+        ...step,
+        startedAt: typeof step.startedAt === "number" ? step.startedAt : now,
+        endedAt: now,
+      };
+      steps.push(convertedStep);
+      app.services.ai.trace.addRunStep(runId, convertedStep);
+      return convertedStep;
+    }
+  }
+  return RuntimeService;
+};

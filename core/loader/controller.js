@@ -1,17 +1,21 @@
-const fs = require('fs');
-const path = require('path');
+const fs = require("fs");
+const path = require("path");
 
 function toCamelCase(name) {
-  if (name.indexOf('-') === -1) {
+  if (name.indexOf("-") === -1) {
     return name;
   }
 
-  return name.split('-').filter((part) => part.length > 0).map((part, index) => {
-    if (index === 0) {
-      return part;
-    }
-    return part.charAt(0).toUpperCase() + part.slice(1);
-  }).join('');
+  return name
+    .split("-")
+    .filter((part) => part.length > 0)
+    .map((part, index) => {
+      if (index === 0) {
+        return part;
+      }
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join("");
 }
 
 function collectControllerFiles(dir, files, nested) {
@@ -23,7 +27,7 @@ function collectControllerFiles(dir, files, nested) {
       }
       return;
     }
-    if (path.extname(file) === '.js') {
+    if (path.extname(file) === ".js") {
       files.push(filePath);
     }
   });
@@ -36,7 +40,7 @@ function assignController(controllers, segments, controller) {
       current[segment] = controller;
       return;
     }
-    if (!current[segment] || typeof current[segment] !== 'object') {
+    if (!current[segment] || typeof current[segment] !== "object") {
       current[segment] = {};
     }
     current = current[segment];
@@ -51,21 +55,29 @@ function mountControllers(app, controllers, controllerDir, nested) {
   const files = [];
   collectControllerFiles(controllerDir, files, nested);
   files.forEach((filePath) => {
-    const relativeName = path.relative(controllerDir, filePath).replace(/\.js$/, '');
+    const relativeName = path
+      .relative(controllerDir, filePath)
+      .replace(/\.js$/, "");
     const segments = relativeName.split(path.sep);
     const fileName = toCamelCase(segments.pop());
     const controller = require(filePath);
-    assignController(controllers, segments.concat(fileName), new (controller(app)));
+    assignController(
+      controllers,
+      segments.concat(fileName),
+      new (controller(app))(),
+    );
   });
 }
 
 function loadController(app) {
   const controllers = {};
-  const frameworkControllerDir = path.join(__dirname, '../../app/controllers');
-  const businessControllerDir = path.join(app.businessDir, 'controllers');
+  const frameworkControllerDir = path.join(__dirname, "../../app/controllers");
+  const businessControllerDir = path.join(app.businessDir, "controllers");
 
-  mountControllers(app, controllers, frameworkControllerDir, false);
-  if (path.resolve(frameworkControllerDir) !== path.resolve(businessControllerDir)) {
+  mountControllers(app, controllers, frameworkControllerDir, true);
+  if (
+    path.resolve(frameworkControllerDir) !== path.resolve(businessControllerDir)
+  ) {
     mountControllers(app, controllers, businessControllerDir, true);
   }
   app.controllers = controllers;
