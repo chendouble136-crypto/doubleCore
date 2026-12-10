@@ -48,6 +48,14 @@ module.exports = (app) => {
       app.services.ai.fileTraceStore.save(run);
     }
 
+    load(runId) {
+      return app.services.ai.fileTraceStore.load(runId);
+    }
+
+    loadAll() {
+      return app.services.ai.fileTraceStore.loadAll();
+    }
+
     finalizeRun(runId, output) {
       const run = this.activeRun.get(runId);
       if (!run) {

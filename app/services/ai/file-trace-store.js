@@ -15,6 +15,16 @@ module.exports = (app) => {
       return JSON.parse(data);
     }
 
+    loadAll() {
+      return fs
+        .readdirSync(this.dirPath)
+        .filter((file) => path.extname(file) === ".json")
+        .map((file) => {
+          const filePath = path.join(this.dirPath, file);
+          return JSON.parse(fs.readFileSync(filePath, "utf8"));
+        });
+    }
+
     save(run) {
       const filePath = path.join(this.dirPath, `${run.runId}.json`);
       fs.writeFileSync(filePath, JSON.stringify(run, null, 2));

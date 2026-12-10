@@ -1,13 +1,27 @@
 module.exports = (app, router) => {
   const AgentController = app.controllers.ai.agent;
-  const TraceController = app.controllers.trace;
+  const TraceController = app.controllers.ai.trace;
+  const CheckpointController = app.controllers.ai.thread;
   router.post("/api/ai/agent/run", AgentController.run.bind(AgentController));
   router.post(
     "/api/ai/agent/run/stream",
     AgentController.runStream.bind(AgentController),
   );
   router.get(
+    "/api/ai/trace/list",
+    TraceController.getTraceList.bind(TraceController),
+  );
+  router.get(
     "/api/ai/trace/:runId",
     TraceController.getTrace.bind(TraceController),
+  );
+
+  router.get(
+    "/api/ai/checkpoint/list",
+    CheckpointController.getCheckpointList.bind(CheckpointController),
+  );
+  router.get(
+    "/api/ai/checkpoint/:threadId",
+    CheckpointController.getCheckpoint.bind(CheckpointController),
   );
 };
