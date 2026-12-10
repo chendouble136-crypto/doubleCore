@@ -69,8 +69,55 @@ module.exports = (app) => {
       }
     }
 
+    async runStream({ input, agentName, threadId }, emit) {
+      threadId = app.services.ai.thread.ensureThreadId(threadId);
+      const runId = app.services.ai.trace.createRun({
+        input,
+        agentName,
+        threadId,
+      });
+      const steps = [];
+      const userContent =
+        typeof input === "string" ? input : JSON.stringify(input ?? {});
+      const { safe, reason } = app.services.ai.guardrail.check(userContent);
+      if (!safe) {
+        const blocked = this.buildBlockResult({
+          runId,
+          steps,
+          reason,
+          threadId,
+        });
+        emit({ event: "done", data: blocked });
+        return blocked;
+      }
+      const checkpoint = app.services.ai.checkpoint.load(threadId);
+      const { prompt, tools } = this.buildContext({
+        input,
+        agentName,
+        checkpoint,
+      });
+      try {
+        const result = await this.runGraph({
+          prompt,
+          tools,
+          steps,
+          runId,
+          agentName,
+          emit,
+        });
+        app.services.ai.trace.finalizeRun(runId, result);
+        await this.persistTurn({ threadId, checkpoint, input, output: result });
+        const payload = { output: result, steps, runId, threadId };
+        emit({ event: "done", data: payload });
+        return payload;
+      } catch (error) {
+        console.error("RuntimeService runStream error:", error);
+        throw error;
+      }
+    }
+
     async runGraph(context) {
-      const { prompt, tools, steps, runId, configModelName, agentName } =
+      const { prompt, tools, steps, runId, configModelName, agentName, emit } =
         context;
       //大模型配置
       const modelConfig =
@@ -103,8 +150,13 @@ module.exports = (app) => {
             apiUrl,
             apiKey,
             bodyJson,
+            stream: Boolean(emit),
           });
-          const data = await response.json();
+
+          const data = emit
+            ? await this.readLLMStream(response, emit)
+            : await response.json();
+          console.log("runGraph Response", JSON.stringify(data, null, 2));
           // 5. 获取LLM返回的工具调用列表
           const toolCalls =
             data.output?.filter((item) => item.type === "function_call") || [];
@@ -200,6 +252,75 @@ module.exports = (app) => {
         console.error("RuntimeService runGraph error:", error);
         throw error;
       }
+    }
+
+    async readLLMStream(response, emit) {
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(`LLM stream failed: ${response.status} ${text}`);
+      }
+
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("text/event-stream")) {
+        return response.json();
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let completed = null;
+
+      const consumeFrame = (frame) => {
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (!data || data === "[DONE]") {
+          return;
+        }
+
+        const event = JSON.parse(data);
+        if (event.type === "response.output_text.delta" && event.delta) {
+          emit({ event: "delta", data: { delta: event.delta } });
+          return;
+        }
+        if (event.type === "response.completed" && event.response) {
+          completed = event.response;
+          return;
+        }
+        if (event.type === "response.failed") {
+          const message = event.error && event.error.message;
+          throw new Error(message || "LLM stream failed");
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, "\n");
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+          frames.forEach(consumeFrame);
+        }
+        buffer += decoder.decode();
+        buffer = buffer.replace(/\r\n/g, "\n");
+        if (buffer.trim()) {
+          consumeFrame(buffer);
+        }
+      } catch (error) {
+        await reader.cancel();
+        throw error;
+      }
+
+      if (!completed) {
+        throw new Error("LLM stream ended without a completed response");
+      }
+      return completed;
     }
 
     resolveActionType(name, agentName) {

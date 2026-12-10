@@ -1,7 +1,7 @@
 module.exports = (app) => {
   class LLMService {
     async chat(context) {
-      const { apiUrl, apiKey, bodyJson } = context;
+      const { apiUrl, apiKey, bodyJson, stream = false } = context;
       try {
         const result = await fetch(apiUrl, {
           method: "POST",
@@ -9,7 +9,7 @@ module.exports = (app) => {
             "Content-Type": "application/json",
             Authorization: `Bearer ${apiKey}`,
           },
-          body: JSON.stringify(bodyJson),
+          body: JSON.stringify(stream ? { ...bodyJson, stream: true } : bodyJson),
         });
         return result;
       } catch (error) {
