@@ -25,6 +25,22 @@ module.exports = (app, router) => {
     "/api/ai/checkpoint/:threadId",
     CheckpointController.getCheckpoint.bind(CheckpointController),
   );
+  router.get(
+    "/api/ai/rag/documents",
+    RAGController.listDocuments.bind(RAGController),
+  );
+  router.post(
+    "/api/ai/rag/documents",
+    RAGController.uploadDocument.bind(RAGController),
+  );
+  router.delete(
+    "/api/ai/rag/documents/:docId",
+    RAGController.deleteDocument.bind(RAGController),
+  );
+  router.delete(
+    "/api/ai/rag/chunks/:id",
+    RAGController.deleteChunk.bind(RAGController),
+  );
   router.post("/api/ai/rag/ingest", RAGController.ingest.bind(RAGController));
 
   router.post("/api/ai/rag/search", RAGController.search.bind(RAGController));

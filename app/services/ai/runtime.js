@@ -61,7 +61,13 @@ module.exports = (app) => {
           agentName,
         });
         app.services.ai.trace.finalizeRun(runId, result);
-        await this.persistTurn({ threadId, checkpoint, input, output: result });
+        await this.persistTurn({
+          threadId,
+          checkpoint,
+          input,
+          output: result,
+          steps,
+        });
         return { output: result, steps, runId, threadId };
       } catch (error) {
         console.error("RuntimeService run error:", error);
@@ -106,7 +112,13 @@ module.exports = (app) => {
           emit,
         });
         app.services.ai.trace.finalizeRun(runId, result);
-        await this.persistTurn({ threadId, checkpoint, input, output: result });
+        await this.persistTurn({
+          threadId,
+          checkpoint,
+          input,
+          output: result,
+          steps,
+        });
         const payload = { output: result, steps, runId, threadId };
         emit({ event: "done", data: payload });
         return payload;
@@ -349,9 +361,9 @@ module.exports = (app) => {
           ?.filter(Boolean) || [];
       const userInput =
         typeof input === "string" ? input : JSON.stringify(input);
-      const historyMessages = app.services.ai.thread.truncateCheckpoint(
-        checkpoint?.messages || [],
-      );
+      const historyMessages = app.services.ai.thread
+        .truncateCheckpoint(checkpoint?.messages || [])
+        .map((message) => app.services.ai.thread.toPromptMessage(message));
       const prompt = [
         { role: "system", content: agent.prompt },
         ...historyMessages,
@@ -395,15 +407,27 @@ module.exports = (app) => {
       };
     }
 
-    async persistTurn({ threadId, checkpoint, input, output }) {
+    async persistTurn({ threadId, checkpoint, input, output, steps }) {
       const baseCheckpoint = checkpoint ?? {
         threadId,
         messages: [],
       };
+      const observations = (steps || [])
+        .filter(
+          (step) =>
+            step.type === STEP_TYPE.TOOL || step.type === STEP_TYPE.SKILL,
+        )
+        .map((step) => ({
+          name: step.name,
+          args: step.args,
+          ok: !step.error,
+          result: step.error || step.result,
+        }));
       const updatedCheckpoint = app.services.ai.thread.appendTurn(
         baseCheckpoint,
         input,
         output,
+        observations,
       );
       return await app.services.ai.checkpoint.save({
         ...updatedCheckpoint,
