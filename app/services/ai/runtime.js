@@ -156,7 +156,6 @@ module.exports = (app) => {
           const data = emit
             ? await this.readLLMStream(response, emit)
             : await response.json();
-          console.log("runGraph Response", JSON.stringify(data, null, 2));
           // 5. 获取LLM返回的工具调用列表
           const toolCalls =
             data.output?.filter((item) => item.type === "function_call") || [];
@@ -216,19 +215,21 @@ module.exports = (app) => {
               error,
             });
 
+            const observation = JSON.stringify(
+              error ? { ok: false, error } : { ok: true, result },
+            );
+
             this.recordStep(steps, runId, {
               type: STEP_TYPE.OBSERVE,
               iteration: turn,
-              observation: JSON.stringify(
-                error ? { ok: false, error } : { ok: true, result },
-              ),
+              observation,
             });
 
             // 构建 function_call_output 项
             toolResults.push({
               type: "function_call_output",
               call_id: call.call_id, // 关键：必须回传同一个 call_id
-              output: JSON.stringify(result),
+              output: observation,
             });
           }
           // agent loop: observe，观察工具结果并作为下一轮 plan 的输入

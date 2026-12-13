@@ -2,6 +2,7 @@ module.exports = (app, router) => {
   const AgentController = app.controllers.ai.agent;
   const TraceController = app.controllers.ai.trace;
   const CheckpointController = app.controllers.ai.thread;
+  const RAGController = app.controllers.ai.rag;
   router.post("/api/ai/agent/run", AgentController.run.bind(AgentController));
   router.post(
     "/api/ai/agent/run/stream",
@@ -24,4 +25,7 @@ module.exports = (app, router) => {
     "/api/ai/checkpoint/:threadId",
     CheckpointController.getCheckpoint.bind(CheckpointController),
   );
+  router.post("/api/ai/rag/ingest", RAGController.ingest.bind(RAGController));
+
+  router.post("/api/ai/rag/search", RAGController.search.bind(RAGController));
 };

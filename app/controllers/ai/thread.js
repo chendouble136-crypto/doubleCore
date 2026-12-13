@@ -3,8 +3,8 @@ module.exports = (app) => {
   class ThreadController extends BaseController {
     async getCheckpointList(ctx) {
       try {
-        const checkpointService = await app.services.ai.checkpoint.loadAll();
-        this.success(ctx, checkpointService);
+        const checkpoints = await app.services.ai.checkpoint.loadAll();
+        this.success(ctx, checkpoints);
       } catch (error) {
         this.fail(ctx, "[ThreadController] getThreadList error");
       }
