@@ -47,6 +47,11 @@ module.exports = (app) => {
         });
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
+      try {
+        await app.services.ai.mcp.ensureTools();
+      } catch (error) {
+        console.error("MCP 连接失败", error.message);
+      }
       const {
         prompt,
         tools,
@@ -101,6 +106,11 @@ module.exports = (app) => {
         return blocked;
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
+      try {
+        await app.services.ai.mcp.ensureTools();
+      } catch (error) {
+        console.error("MCP 连接失败", error.message);
+      }
       const {
         prompt,
         tools,
@@ -428,6 +438,7 @@ module.exports = (app) => {
     }
 
     toLLMTool(definition) {
+      if (!definition?.name) return null;
       const inputSchema = definition && definition.inputSchema;
       const parameters =
         inputSchema &&
