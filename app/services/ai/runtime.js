@@ -203,20 +203,33 @@ module.exports = (app) => {
             const toolName = call.name;
             const actionType = this.resolveActionType(toolName, agentName);
             const isTool = actionType === STEP_TYPE.TOOL;
+            const recordType = actionType
+              ? STEP_TYPE[actionType.toUpperCase()]
+              : STEP_TYPE.TOOL;
             let args;
-            let parseError = null;
+            let invalidJson = false;
             try {
               args = JSON.parse(call.arguments || "{}");
             } catch (e) {
-              parseError = "工具参数不是合法 JSON";
+              invalidJson = true;
+            }
+            const registered =
+              Boolean(actionType) &&
+              typeof executeMap.get(toolName)?.execute === "function";
+            const recordedArgs = invalidJson ? call.arguments : args;
+            let error = null;
+            if (!registered) {
+              error = `未注册的工具：${toolName}`;
+            } else if (invalidJson) {
+              error = "工具参数不是合法 JSON";
             }
             this.recordStep(steps, runId, {
               type: STEP_TYPE.PLAN,
               iteration: turn,
               action: {
-                type: STEP_TYPE[actionType.toUpperCase()],
+                type: recordType,
                 name: toolName,
-                args: parseError ? call.arguments : args,
+                args: recordedArgs,
               },
             });
             return {
@@ -224,8 +237,9 @@ module.exports = (app) => {
               toolName,
               actionType,
               isTool,
-              args: parseError ? call.arguments : args,
-              error: parseError,
+              recordType,
+              args: recordedArgs,
+              error,
             };
           });
           const executed = await Promise.all(
@@ -248,7 +262,7 @@ module.exports = (app) => {
           const toolResults = [];
           for (const item of executed) {
             this.recordStep(steps, runId, {
-              type: STEP_TYPE[item.actionType.toUpperCase()],
+              type: item.recordType,
               iteration: turn,
               name: item.toolName,
               args: item.args,
