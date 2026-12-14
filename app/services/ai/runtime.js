@@ -47,7 +47,7 @@ module.exports = (app) => {
         });
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
-      const { prompt, tools } = this.buildContext({
+      const { prompt, tools, checkpoint: prepared } = await this.buildContext({
         input,
         agentName,
         checkpoint,
@@ -63,7 +63,7 @@ module.exports = (app) => {
         app.services.ai.trace.finalizeRun(runId, result);
         await this.persistTurn({
           threadId,
-          checkpoint,
+          checkpoint: prepared,
           input,
           output: result,
           steps,
@@ -97,7 +97,7 @@ module.exports = (app) => {
         return blocked;
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
-      const { prompt, tools } = this.buildContext({
+      const { prompt, tools, checkpoint: prepared } = await this.buildContext({
         input,
         agentName,
         checkpoint,
@@ -114,7 +114,7 @@ module.exports = (app) => {
         app.services.ai.trace.finalizeRun(runId, result);
         await this.persistTurn({
           threadId,
-          checkpoint,
+          checkpoint: prepared,
           input,
           output: result,
           steps,
@@ -347,7 +347,7 @@ module.exports = (app) => {
       return null;
     }
 
-    buildContext({ input, agentName, checkpoint }) {
+    async buildContext({ input, agentName, checkpoint }) {
       const agent = app.services.ai.agent.get(agentName);
       const skills =
         agent?.skills
@@ -361,15 +361,20 @@ module.exports = (app) => {
           ?.filter(Boolean) || [];
       const userInput =
         typeof input === "string" ? input : JSON.stringify(input);
+      const prepared = await this.ensureSummary(checkpoint);
+      const summarizedCount = Number(prepared.summarizedCount) || 0;
       const historyMessages = app.services.ai.thread
-        .truncateCheckpoint(checkpoint?.messages || [])
-        .map((message) => app.services.ai.thread.toPromptMessage(message));
-      const prompt = [
-        { role: "system", content: agent.prompt },
-        ...historyMessages,
-        { role: "user", content: userInput },
-      ];
-      return { prompt, tools: tools.concat(skills) };
+        .selectRecent((prepared.messages || []).slice(summarizedCount))
+        .recent.map((message) => app.services.ai.thread.toPromptMessage(message));
+      const prompt = [{ role: "system", content: agent.prompt }];
+      if (prepared.summary) {
+        prompt.push({
+          role: "system",
+          content: `此前对话摘要：\n${prepared.summary}`,
+        });
+      }
+      prompt.push(...historyMessages, { role: "user", content: userInput });
+      return { prompt, tools: tools.concat(skills), checkpoint: prepared };
     }
 
     toLLMTool(definition) {
@@ -408,9 +413,12 @@ module.exports = (app) => {
     }
 
     async persistTurn({ threadId, checkpoint, input, output, steps }) {
-      const baseCheckpoint = checkpoint ?? {
-        threadId,
+      const baseCheckpoint = {
         messages: [],
+        summary: "",
+        summarizedCount: 0,
+        ...(checkpoint || {}),
+        threadId,
       };
       const observations = (steps || [])
         .filter(
@@ -429,12 +437,84 @@ module.exports = (app) => {
         output,
         observations,
       );
-      return await app.services.ai.checkpoint.save({
+      const prepared = await this.ensureSummary({
         ...updatedCheckpoint,
-        messages: app.services.ai.thread.truncateCheckpoint(
-          updatedCheckpoint.messages,
-        ),
+        threadId,
       });
+      return app.services.ai.checkpoint.save(prepared);
+    }
+
+    // 装不进最近 8000 token 的旧轮压成摘要。已压过的消息记在 summarizedCount，下次只送新挤出去的部分。
+    async ensureSummary(checkpoint) {
+      const current = {
+        messages: [],
+        summary: "",
+        summarizedCount: 0,
+        ...(checkpoint || {}),
+      };
+      const summarizedCount = Number(current.summarizedCount) || 0;
+      const pending = (current.messages || []).slice(summarizedCount);
+      const { overflow } = app.services.ai.thread.selectRecent(pending);
+      if (!overflow.length) return current;
+      try {
+        const summary = await this.summarizeHistory(current.summary, overflow);
+        const next = {
+          ...current,
+          summary,
+          summarizedCount: summarizedCount + overflow.length,
+        };
+        if (next.threadId) {
+          await app.services.ai.checkpoint.save(next);
+        }
+        return next;
+      } catch (error) {
+        console.error("会话摘要失败", error.message);
+        return current;
+      }
+    }
+
+    async summarizeHistory(summary, overflow) {
+      const memory = app.config.ai.store.memory;
+      const modelConfig =
+        app.config.ai.llm[app.config.ai.llm.default];
+      const dialogue = overflow
+        .map((message) => {
+          const promptMessage = app.services.ai.thread.toPromptMessage(message);
+          const speaker = promptMessage.role === "user" ? "用户" : "助手";
+          return `${speaker}：${promptMessage.content}`;
+        })
+        .join("\n\n");
+      const response = await app.services.ai.llm.chat({
+        apiUrl: modelConfig.apiUrl,
+        apiKey: modelConfig.apiKey,
+        bodyJson: {
+          model: modelConfig.model,
+          max_output_tokens: memory.summaryTokens || 1500,
+          reasoning: { effort: "low" },
+          input: [
+            {
+              role: "system",
+              content:
+                "把已有摘要和新挤出的对话合成一段。保留人名、公司、时间、docId。不要抄工具原文。",
+            },
+            {
+              role: "user",
+              content: `已有摘要：\n${summary || "（无）"}\n\n新挤出的对话：\n${dialogue}`,
+            },
+          ],
+        },
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        const detail =
+          data?.error?.message || data?.message || `HTTP ${response.status}`;
+        throw new Error(detail);
+      }
+      const text = data.output
+        ?.find((item) => item.type === "message")
+        ?.content?.[0]?.text?.trim();
+      if (!text) throw new Error("摘要为空");
+      return text;
     }
 
     recordStep(steps, runId, step) {
