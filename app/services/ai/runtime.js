@@ -203,20 +203,36 @@ module.exports = (app) => {
             const toolName = call.name;
             const actionType = this.resolveActionType(toolName, agentName);
             const isTool = actionType === STEP_TYPE.TOOL;
-            const args = JSON.parse(call.arguments || "{}");
+            let args;
+            let parseError = null;
+            try {
+              args = JSON.parse(call.arguments || "{}");
+            } catch (e) {
+              parseError = "工具参数不是合法 JSON";
+            }
             this.recordStep(steps, runId, {
               type: STEP_TYPE.PLAN,
               iteration: turn,
               action: {
                 type: STEP_TYPE[actionType.toUpperCase()],
                 name: toolName,
-                args,
+                args: parseError ? call.arguments : args,
               },
             });
-            return { call, toolName, actionType, isTool, args };
+            return {
+              call,
+              toolName,
+              actionType,
+              isTool,
+              args: parseError ? call.arguments : args,
+              error: parseError,
+            };
           });
           const executed = await Promise.all(
             planned.map(async (item) => {
+              if (item.error) {
+                return { ...item, result: null };
+              }
               let result,
                 error = null;
               try {
