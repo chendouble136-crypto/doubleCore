@@ -47,7 +47,11 @@ module.exports = (app) => {
         });
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
-      const { prompt, tools, checkpoint: prepared } = await this.buildContext({
+      const {
+        prompt,
+        tools,
+        checkpoint: prepared,
+      } = await this.buildContext({
         input,
         agentName,
         checkpoint,
@@ -97,7 +101,11 @@ module.exports = (app) => {
         return blocked;
       }
       const checkpoint = app.services.ai.checkpoint.load(threadId);
-      const { prompt, tools, checkpoint: prepared } = await this.buildContext({
+      const {
+        prompt,
+        tools,
+        checkpoint: prepared,
+      } = await this.buildContext({
         input,
         agentName,
         checkpoint,
@@ -149,6 +157,7 @@ module.exports = (app) => {
         model,
         input: prompt,
         tools: toolsLLM,
+        reasoning: { effort: "low" },
       };
       const executeMap = new Map();
       tools.forEach((tool) => {
@@ -365,7 +374,9 @@ module.exports = (app) => {
       const summarizedCount = Number(prepared.summarizedCount) || 0;
       const historyMessages = app.services.ai.thread
         .selectRecent((prepared.messages || []).slice(summarizedCount))
-        .recent.map((message) => app.services.ai.thread.toPromptMessage(message));
+        .recent.map((message) =>
+          app.services.ai.thread.toPromptMessage(message),
+        );
       const prompt = [{ role: "system", content: agent.prompt }];
       if (prepared.summary) {
         prompt.push({
@@ -475,8 +486,7 @@ module.exports = (app) => {
 
     async summarizeHistory(summary, overflow) {
       const memory = app.config.ai.store.memory;
-      const modelConfig =
-        app.config.ai.llm[app.config.ai.llm.default];
+      const modelConfig = app.config.ai.llm[app.config.ai.llm.default];
       const dialogue = overflow
         .map((message) => {
           const promptMessage = app.services.ai.thread.toPromptMessage(message);
