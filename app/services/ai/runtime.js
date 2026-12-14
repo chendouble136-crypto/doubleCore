@@ -157,7 +157,7 @@ module.exports = (app) => {
         model,
         input: prompt,
         tools: toolsLLM,
-        reasoning: { effort: "low" },
+        reasoning: { effort: "medium" },
       };
       const executeMap = new Map();
       tools.forEach((tool) => {
@@ -198,17 +198,12 @@ module.exports = (app) => {
             return output;
           }
 
-          // agent loop: executor，执行计划中的工具调用
-          // 6. 有工具调用：逐一执行，并构建回传的输入
-          const toolResults = [];
-          for (const call of toolCalls) {
+          // 同一轮的多个工具同时执行。这些调用是一次回复里一起返回的，彼此还没看到对方的结果。
+          const planned = toolCalls.map((call) => {
             const toolName = call.name;
             const actionType = this.resolveActionType(toolName, agentName);
             const isTool = actionType === STEP_TYPE.TOOL;
             const args = JSON.parse(call.arguments || "{}");
-            let result,
-              error = null;
-            // 7. 有工具调用：记录plan step
             this.recordStep(steps, runId, {
               type: STEP_TYPE.PLAN,
               iteration: turn,
@@ -218,26 +213,40 @@ module.exports = (app) => {
                 args,
               },
             });
-            try {
-              result = await executeMap.get(toolName)?.execute?.(args);
-            } catch (e) {
-              error = e.message;
-            }
-
+            return { call, toolName, actionType, isTool, args };
+          });
+          const executed = await Promise.all(
+            planned.map(async (item) => {
+              let result,
+                error = null;
+              try {
+                result = await executeMap
+                  .get(item.toolName)
+                  ?.execute?.(item.args);
+              } catch (e) {
+                error = e.message;
+              }
+              return { ...item, result, error };
+            }),
+          );
+          const toolResults = [];
+          for (const item of executed) {
             this.recordStep(steps, runId, {
-              type: STEP_TYPE[actionType.toUpperCase()],
+              type: STEP_TYPE[item.actionType.toUpperCase()],
               iteration: turn,
-              name: toolName,
-              args: args,
-              result,
-              ...(isTool && executeMap.get(toolName)?.source
-                ? { source: executeMap.get(toolName)?.source }
+              name: item.toolName,
+              args: item.args,
+              result: item.result,
+              ...(item.isTool && executeMap.get(item.toolName)?.source
+                ? { source: executeMap.get(item.toolName).source }
                 : {}),
-              error,
+              error: item.error,
             });
 
             const observation = JSON.stringify(
-              error ? { ok: false, error } : { ok: true, result },
+              item.error
+                ? { ok: false, error: item.error }
+                : { ok: true, result: item.result },
             );
 
             this.recordStep(steps, runId, {
@@ -246,10 +255,9 @@ module.exports = (app) => {
               observation,
             });
 
-            // 构建 function_call_output 项
             toolResults.push({
               type: "function_call_output",
-              call_id: call.call_id, // 关键：必须回传同一个 call_id
+              call_id: item.call.call_id,
               output: observation,
             });
           }
@@ -263,12 +271,13 @@ module.exports = (app) => {
           };
         }
         if (!isDone) {
+          const output = "Reached maximum iterations without a final answer.";
           this.recordStep(steps, runId, {
             type: STEP_TYPE.FINAL,
             iteration: maxIterations - 1,
-            output: "Reached maximum iterations without a final answer.",
+            output,
           });
-          isDone = true;
+          return output;
         }
       } catch (error) {
         console.error("RuntimeService runGraph error:", error);
