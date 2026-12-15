@@ -76,11 +76,14 @@ module.exports = (app) => {
       };
     }
 
-    appendTurn(checkpoint, input, output, observations = []) {
+    appendTurn(checkpoint, input, output, observations = [], runId) {
       const assistant = {
         role: "assistant",
         content: output,
       };
+      if (runId) {
+        assistant.runId = runId;
+      }
       // 工具结果跟在这轮回答上。下一轮只读 checkpoint，不写进去就看不到检索原文。
       if (observations.length) {
         assistant.observations = observations.map((item) => ({

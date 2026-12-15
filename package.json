@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "lint": "eslint --quiet --ext .js,.vue ."
+    "lint": "eslint --quiet --ext .js,.vue .",
+    "postinstall": "node scripts/sync-agents.js"
   },
   "config": {
     "ghooks": {

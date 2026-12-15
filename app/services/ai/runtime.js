@@ -18,9 +18,12 @@ module.exports = (app) => {
   // | 'guardrail'
   // | 'delegation';
   class RuntimeService {
-    async run({ input, agentName, threadId }) {
-      // 确保会话ID
-      threadId = app.services.ai.thread.ensureThreadId(threadId);
+    async run({ input, agentName, threadId, parentRunId }) {
+      // 专员使用独立 trace，不读也不写用户会话。
+      const child = Boolean(parentRunId);
+      threadId = child
+        ? app.services.ai.thread.createThreadId()
+        : app.services.ai.thread.ensureThreadId(threadId);
       // interface Step {
       //   type: StepType;
       //   iteration: number;
@@ -46,7 +49,9 @@ module.exports = (app) => {
           threadId,
         });
       }
-      const checkpoint = app.services.ai.checkpoint.load(threadId);
+      const checkpoint = child
+        ? null
+        : app.services.ai.checkpoint.load(threadId);
       try {
         await app.services.ai.mcp.ensureTools();
       } catch (error) {
@@ -60,6 +65,8 @@ module.exports = (app) => {
         input,
         agentName,
         checkpoint,
+        parentRunId,
+        runId,
       });
       try {
         const result = await this.runGraph({
@@ -70,13 +77,16 @@ module.exports = (app) => {
           agentName,
         });
         app.services.ai.trace.finalizeRun(runId, result);
-        await this.persistTurn({
-          threadId,
-          checkpoint: prepared,
-          input,
-          output: result,
-          steps,
-        });
+        if (!child) {
+          await this.persistTurn({
+            threadId,
+            checkpoint: prepared,
+            input,
+            output: result,
+            steps,
+            runId,
+          });
+        }
         return { output: result, steps, runId, threadId };
       } catch (error) {
         console.error("RuntimeService run error:", error);
@@ -119,6 +129,7 @@ module.exports = (app) => {
         input,
         agentName,
         checkpoint,
+        runId,
       });
       try {
         const result = await this.runGraph({
@@ -136,6 +147,7 @@ module.exports = (app) => {
           input,
           output: result,
           steps,
+          runId,
         });
         const payload = { output: result, steps, runId, threadId };
         emit({ event: "done", data: payload });
@@ -271,12 +283,17 @@ module.exports = (app) => {
           );
           const toolResults = [];
           for (const item of executed) {
+            const childRunId =
+              item.toolName === "delegate" && item.result && item.result.runId
+                ? item.result.runId
+                : undefined;
             this.recordStep(steps, runId, {
               type: item.recordType,
               iteration: turn,
               name: item.toolName,
               args: item.args,
               result: item.result,
+              ...(childRunId ? { childRunId } : {}),
               ...(item.isTool && executeMap.get(item.toolName)?.source
                 ? { source: executeMap.get(item.toolName).source }
                 : {}),
@@ -405,18 +422,75 @@ module.exports = (app) => {
       return null;
     }
 
-    async buildContext({ input, agentName, checkpoint }) {
+    delegateTool(agent, parentRunId) {
+      const workers = (
+        Array.isArray(agent.workers) ? agent.workers : []
+      ).filter((item) => item && item.name);
+      if (!workers.length) return null;
+      const catalog = workers
+        .map((item) => `${item.name}：${item.description || item.name}`)
+        .join("；");
+      return {
+        name: "delegate",
+        description: `把任务交给专员。可选专员：${catalog}。一个 task 只写一件该专员能独立完成的活，专员看不到当前对话历史。有几件独立的活就调用几次。`,
+        inputSchema: {
+          type: "object",
+          properties: {
+            worker: {
+              type: "string",
+              enum: workers.map((item) => item.name),
+              description: "专员名称",
+            },
+            task: {
+              type: "string",
+              description: "交给专员的完整任务",
+            },
+          },
+          required: ["worker", "task"],
+        },
+        execute: async ({ worker, task }) => {
+          const name = String(worker || "");
+          if (!workers.some((item) => item.name === name)) {
+            throw new Error(`未注册的专员：${name}`);
+          }
+          if (!app.services.ai.agent.get(name)) {
+            throw new Error(`未注册的专员：${name}`);
+          }
+          const taskText =
+            typeof task === "string" ? task : JSON.stringify(task ?? "");
+          const child = await this.run({
+            input: taskText,
+            agentName: name,
+            parentRunId,
+          });
+          return {
+            worker: name,
+            task: taskText,
+            output: child.output,
+            runId: child.runId,
+          };
+        },
+      };
+    }
+
+    async buildContext({ input, agentName, checkpoint, parentRunId, runId }) {
       const agent = app.services.ai.agent.get(agentName);
       const skills =
         agent?.skills
           ?.map((name) => app.skills[name])
           ?.map(this.toLLMTool)
           ?.filter(Boolean) || [];
-      const tools =
-        agent?.tools
-          ?.map((name) => app.tools[name])
-          ?.map(this.toLLMTool)
-          ?.filter(Boolean) || [];
+      const tools = [];
+      for (const name of agent?.tools || []) {
+        if (name === "delegate") {
+          if (parentRunId) continue;
+          const converted = this.toLLMTool(this.delegateTool(agent, runId));
+          if (converted) tools.push(converted);
+          continue;
+        }
+        const converted = this.toLLMTool(app.tools[name]);
+        if (converted) tools.push(converted);
+      }
       const userInput =
         typeof input === "string" ? input : JSON.stringify(input);
       const prepared = await this.ensureSummary(checkpoint);
@@ -473,7 +547,7 @@ module.exports = (app) => {
       };
     }
 
-    async persistTurn({ threadId, checkpoint, input, output, steps }) {
+    async persistTurn({ threadId, checkpoint, input, output, steps, runId }) {
       const baseCheckpoint = {
         messages: [],
         summary: "",
@@ -497,6 +571,7 @@ module.exports = (app) => {
         input,
         output,
         observations,
+        runId,
       );
       const prepared = await this.ensureSummary({
         ...updatedCheckpoint,
