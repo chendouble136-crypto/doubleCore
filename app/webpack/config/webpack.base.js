@@ -57,9 +57,9 @@ const htmlPlugin = new HtmlWebpackPlugin({
       rules: [
         {
           test: /\.jsx?$/,
-          exclude: /node_modules/,
+          exclude: /node_modules[\\/](?!@double2chen[\\/]double-core)/,
           use: {
-            loader: 'babel-loader',
+            loader: require.resolve('babel-loader'),
             options: {
               babelrc: false,
               configFile: false,
