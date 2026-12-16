@@ -497,8 +497,8 @@ module.exports = (app) => {
       const summarizedCount = Number(prepared.summarizedCount) || 0;
       const historyMessages = app.services.ai.thread
         .selectRecent((prepared.messages || []).slice(summarizedCount))
-        .recent.map((message) =>
-          app.services.ai.thread.toPromptMessage(message),
+        .recent.flatMap((message) =>
+          app.services.ai.thread.toPromptMessages(message),
         );
       const prompt = [{ role: "system", content: agent.prompt }];
       if (prepared.summary) {
@@ -616,7 +616,10 @@ module.exports = (app) => {
         .map((message) => {
           const promptMessage = app.services.ai.thread.toPromptMessage(message);
           const speaker = promptMessage.role === "user" ? "用户" : "助手";
-          return `${speaker}：${promptMessage.content}`;
+          const facts = app.services.ai.thread.formatObservations(message);
+          const lines = [`${speaker}：${promptMessage.content}`];
+          if (facts) lines.push(`工具记录：\n${facts}`);
+          return lines.join("\n");
         })
         .join("\n\n");
       const response = await app.services.ai.llm.chat({

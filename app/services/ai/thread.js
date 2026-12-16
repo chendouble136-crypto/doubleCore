@@ -37,7 +37,10 @@ module.exports = (app) => {
     }
 
     messageTokens(message) {
-      return this.estimateTokens(this.toPromptMessage(message).content);
+      return this.toPromptMessages(message).reduce(
+        (sum, item) => sum + this.estimateTokens(item.content),
+        0,
+      );
     }
 
     // 从最新一轮往前装，直到再加一整轮就会超过 recentTokens。最新一轮即使超长也保留。
@@ -107,24 +110,38 @@ module.exports = (app) => {
       };
     }
 
-    // 发给模型时展开成正文。接口只认 role 和 content，不能把 observations 原样传过去。
+    // 接口只认 role 和 content。observations、runId 留在 checkpoint，不原样传过去。
     toPromptMessage(message) {
-      const content = message?.content ?? "";
+      return {
+        role: message.role,
+        content: message?.content ?? "",
+      };
+    }
+
+    // 工具记录单独成文，不用调用写法。再写进回答不会执行工具。
+    formatObservations(message) {
       const observations = message?.observations;
-      if (message?.role !== "assistant" || !observations?.length) {
-        return { role: message.role, content };
-      }
-      const notes = observations
+      if (message?.role !== "assistant" || !observations?.length) return "";
+      return observations
         .map((item) => {
-          const head = `${item.name}(${JSON.stringify(item.args || {})})`;
-          const body = item.ok ? item.result : `失败: ${item.result}`;
-          return `${head}\n${body}`;
+          const status = item.ok ? "成功" : "失败";
+          const args = JSON.stringify(item.args || {});
+          return `工具名：${item.name}\n参数：${args}\n结果：${status}，${item.result}`;
         })
         .join("\n\n");
-      return {
-        role: "assistant",
-        content: `工具结果：\n${notes}\n\n回答：\n${content}`,
-      };
+    }
+
+    toPromptMessages(message) {
+      const promptMessage = this.toPromptMessage(message);
+      const facts = this.formatObservations(message);
+      if (!facts) return [promptMessage];
+      return [
+        promptMessage,
+        {
+          role: "system",
+          content: `这次回答对应的工具记录已经发生。把记录再写进回答不会执行任何工具。要创建或修改数据，必须再次发起工具调用。\n${facts}`,
+        },
+      ];
     }
   }
   return ThreadService;
